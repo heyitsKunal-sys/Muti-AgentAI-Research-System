@@ -119,7 +119,10 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "https://muti-agent-ai-research-system.vercel.app",
     ],
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origin_regex=(
+        r"(https://muti-agent-ai-research-system-[a-z0-9-]+\.vercel\.app"
+        r"|https?://(localhost|127\.0\.0\.1)(:\d+)?)$"
+    ),
     allow_credentials=True,
     allow_methods=[
         "*",
