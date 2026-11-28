@@ -1,10 +1,9 @@
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 
 from backend.auth import (
     hash_password,
-    verify_password,
     create_access_token,
 )
 
@@ -18,11 +17,21 @@ from backend.models.user import (
 
 from backend.services.email_service import send_otp_email
 
+from backend.services.auth_service import (
+    find_login_user,
+    verify_login_password,
+)
+
 from backend.services.otp_service import (
     generate_otp,
     save_otp,
     verify_otp,
     clear_otp,
+)
+
+from backend.services.redis_service import (
+    RedisUnavailableError,
+    login_rate_limit_retry_after,
 )
 
 
@@ -277,15 +286,35 @@ async def verify_user_otp(
 @router.post("/login")
 async def login(
     user: UserLogin,
+    request: Request,
 ):
 
     email = str(user.email).strip().lower()
 
-    existing_user = await users_collection.find_one(
-        {
-            "email": email,
-        }
+    client_ip = (
+        request.client.host
+        if request.client
+        else "unknown"
     )
+
+    try:
+        retry_after = await login_rate_limit_retry_after(
+            client_ip
+        )
+    except RedisUnavailableError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication is temporarily unavailable.",
+        ) from error
+
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    existing_user = await find_login_user(email)
 
 
     # -----------------------------------------------------
@@ -324,7 +353,7 @@ async def login(
     # Verify password
     # -----------------------------------------------------
 
-    password_valid = verify_password(
+    password_valid = await verify_login_password(
         user.password,
         existing_user["password_hash"],
     )

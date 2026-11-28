@@ -8,6 +8,12 @@ from backend.database import (
     create_indexes,
 )
 
+from backend.services.redis_service import (
+    close_redis,
+    connect_redis,
+    get_redis_status,
+)
+
 from backend.routes.auth import (
     router as auth_router,
 )
@@ -48,6 +54,13 @@ async def lifespan(app: FastAPI):
     print("Starting Meridian API...")
     print("=" * 60)
 
+    redis_connected = await connect_redis()
+    print(
+        "✓ Redis connected."
+        if redis_connected
+        else "ℹ Redis disabled; distributed login rate limiting is off."
+    )
+
     try:
 
         await client.admin.command("ping")
@@ -75,6 +88,8 @@ async def lifespan(app: FastAPI):
     # -----------------------------------------------------
 
     print("\nShutting down Meridian API...")
+
+    await close_redis()
 
     client.close()
 
@@ -147,19 +162,34 @@ async def root():
 @app.get("/health")
 async def health():
 
+    database_status = "connected"
+    redis_status = "unknown"
+    errors = []
+
     try:
-
         await client.admin.command("ping")
-
-        return {
-            "status": "healthy",
-            "database": "connected",
-        }
-
     except Exception as error:
+        database_status = "disconnected"
+        errors.append(str(error))
 
-        return {
-            "status": "unhealthy",
-            "database": "disconnected",
-            "error": str(error),
-        }
+    try:
+        redis_status = await get_redis_status()
+    except Exception as error:
+        redis_status = "disconnected"
+        errors.append(str(error))
+
+    is_healthy = (
+        database_status == "connected"
+        and redis_status != "disconnected"
+    )
+
+    response = {
+        "status": "healthy" if is_healthy else "unhealthy",
+        "database": database_status,
+        "redis": redis_status,
+    }
+
+    if errors:
+        response["error"] = "; ".join(errors)
+
+    return response

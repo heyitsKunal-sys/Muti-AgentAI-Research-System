@@ -16,6 +16,8 @@ DATABASE_NAME = os.getenv(
     "meridian",
 )
 
+REDIS_URL = os.getenv("REDIS_URL")
+
 
 # =========================================================
 # JWT
@@ -130,6 +132,7 @@ def get_config_summary():
 
     return {
         "database_name": DATABASE_NAME,
+        "redis_configured": bool(REDIS_URL),
 
         "jwt_algorithm": ALGORITHM,
 

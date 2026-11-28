@@ -1,0 +1,1084 @@
+MERIDIAN MULTI-AGENT AI RESEARCH SYSTEM
+============================================================
+Interview, architecture, setup, execution, and technical explanation guide
+
+Project location: K:\Muti-AgentAI-Research-System
+Frontend: React + Vite + Tailwind CSS + React Router
+Backend: FastAPI + Motor/MongoDB
+AI layer: LangChain + Groq + Tavily + BeautifulSoup
+Document layer: pypdf + ChromaDB + HuggingFace embeddings
+Email: Brevo transactional email API
+Billing: Stripe subscriptions and webhooks
+
+
+1. PROBLEM STATEMENT
+============================================================
+
+Researchers often need to answer a question by searching many web pages, opening the most useful sources, comparing facts, writing a structured report, and checking whether the report is supported by evidence. Doing all of this manually is slow, repetitive, and difficult to audit.
+
+Meridian solves this problem by providing a research workspace where an authenticated user can:
+
+1. Create an account and verify the email with an OTP.
+2. Sign in with a bcrypt-protected password and JWT authentication.
+3. Ask a research question in a chat-style interface.
+4. Let multiple specialized AI agents collaborate:
+   - Search Agent finds relevant web sources.
+   - Reader Agent reads and extracts useful source information.
+   - Writer Agent creates the final report.
+   - Critic Agent evaluates the report and produces a score.
+5. Receive live pipeline progress through Server-Sent Events.
+6. View the final answer and source list.
+7. Reopen, rename, or delete previous research chats.
+8. Upload PDFs associated with a chat and store their searchable chunks in ChromaDB.
+9. Track monthly token usage and enforce free/premium quotas.
+10. Upgrade to Premium through Stripe.
+11. Reset a forgotten password with a Brevo OTP and save the new bcrypt hash in MongoDB.
+
+The central design idea is separation of responsibility. The frontend manages interaction and presentation. FastAPI manages validation, authentication, persistence, streaming, and orchestration. The AI package contains the research intelligence. External services provide search, language models, email, payments, and MongoDB storage.
+
+
+2. HIGH-LEVEL ARCHITECTURE
+============================================================
+
+Browser
+  |
+  | React UI requests and fetch streaming responses
+  v
+Vercel-hosted React frontend
+  |
+  | REST requests, multipart PDF upload, SSE research stream
+  v
+Render-hosted FastAPI backend
+  |
+  +--> MongoDB Atlas
+  |      users, chats, messages, sources, documents
+  |
+  +--> Brevo
+  |      signup OTP and password-reset OTP emails
+  |
+  +--> Groq
+  |      Search, Reader, Writer, and Critic language models
+  |
+  +--> Tavily
+  |      web search results
+  |
+  +--> External web pages
+  |      scraped by the Reader Agent through BeautifulSoup
+  |
+  +--> Stripe
+  |      checkout, billing portal, and subscription webhooks
+  |
+  +--> ChromaDB
+         PDF vector chunks and embeddings
+
+The application has two main data paths:
+
+A. Live research path
+   User question -> Search Agent -> Reader Agent -> Writer Agent -> Critic Agent -> MongoDB chat history and sources.
+
+B. PDF path
+   PDF upload -> pypdf page extraction -> overlapping text chunks -> HuggingFace embeddings -> ChromaDB vector store.
+
+The current main research pipeline intentionally uses live search and reading instead of querying ChromaDB. ChromaDB remains available for the separate PDF/document feature.
+
+
+3. REPOSITORY STRUCTURE
+============================================================
+
+requirements.txt
+  Python runtime dependencies for the backend and AI systems.
+
+ai/
+  agents.py
+    Language models, system prompts, agent constructors, writer chain, critic chain.
+  tools.py
+    Tavily web search tool and HTTP/BeautifulSoup URL scraper.
+  pipeline.py
+    Orchestrates Search, Reader, Writer, and Critic stages.
+
+backend/
+  main.py
+    Creates the FastAPI application, configures CORS, registers route modules, starts and stops MongoDB.
+  config.py
+    Loads environment variables and exposes configuration values.
+  auth.py
+    Password hashing, password verification, JWT creation, and JWT dependency.
+  database.py
+    Creates the Motor MongoDB client, collections, and indexes.
+  models/
+    user.py
+      Pydantic request and database/response models for authentication.
+    chat.py
+      Chat request model.
+    message.py
+      Message model definitions.
+  routes/
+    auth.py
+      Register, verify signup OTP, login, forgot password, reset password.
+    research.py
+      Normal research, streaming research, and PDF upload endpoints.
+    chat.py
+      Chat creation, history, rename, delete, details, messages, and sources.
+    user.py
+      Current profile and monthly usage endpoints.
+    stripe.py
+      Checkout, completed-session synchronization, and customer portal.
+    stripe_webhook.py
+      Stripe webhook signature verification and subscription state updates.
+  services/
+    otp_service.py
+      Secure OTP generation, persistence, expiration, verification, and cleanup.
+    email_service.py
+      Brevo email construction and delivery.
+    research_service.py
+      Token reservations, research orchestration, source extraction, and MongoDB persistence.
+    documents_service.py
+      PDF validation, filename cleaning, text extraction, chunking, metadata persistence, and vector insertion.
+    vector_service.py
+      Lazy embedding model, ChromaDB store, chunking, insertion, search, and deletion.
+    usage_service.py
+      Token limits per plan.
+    stripe_service.py
+      Stripe SDK checkout and billing portal helpers.
+
+frontend/
+  package.json
+    JavaScript dependencies and Vite commands.
+  vite.config.js
+    React, Tailwind, and alias configuration.
+  index.html
+    Browser entry document.
+  src/main.jsx
+    React application bootstrap.
+  src/App.jsx
+    Client-side route table.
+  src/api/client.js
+    Shared fetch helper and API base URL selection.
+  src/pages/
+    Landing.jsx
+      Public landing page.
+    Signup.jsx
+      Registration form.
+    VerifyOTP.jsx
+      Signup email verification form.
+    Login.jsx
+      Sign-in form and forgotten-password link.
+    ForgotPassword.jsx
+      Two-step password reset flow.
+    Research.jsx
+      Main authenticated research workspace.
+  src/components/
+    ProtectedRoute.jsx
+      Redirects unauthenticated users to login.
+    Navbar.jsx, Footer.jsx, Threebackground.jsx
+      Shared and visual UI pieces.
+    landing/
+      Landing page sections.
+    ui/
+      Reusable UI primitives.
+
+chroma_db/
+  Local persisted ChromaDB files. In production, persistence needs an appropriate durable storage strategy.
+
+tests/
+  test_pipeline.py
+    Pipeline behavior test using dummy agents and monkeypatching.
+
+
+4. HOW THE PROJECT WAS INITIALIZED AND RUN
+============================================================
+
+BACKEND SETUP ON WINDOWS
+
+1. Open PowerShell in the project root.
+2. Create a virtual environment:
+
+   py -m venv .venv
+
+3. Activate it:
+
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+   .\.venv\Scripts\Activate.ps1
+
+4. Install Python dependencies:
+
+   pip install -r requirements.txt
+
+5. Create a root .env file. It is ignored by Git and must never be committed.
+6. Start the backend:
+
+   .\.venv\Scripts\uvicorn.exe backend.main:app --reload
+
+7. Open the API documentation:
+
+   http://127.0.0.1:8000/docs
+
+8. Check health:
+
+   http://127.0.0.1:8000/health
+
+Do not use the misspelled command "uvicorn backend.main:app --resolved". The correct option is "--reload".
+
+FRONTEND SETUP
+
+1. Move into the frontend directory:
+
+   cd frontend
+
+2. Install JavaScript dependencies:
+
+   npm install
+
+3. Run Vite locally:
+
+   npm run dev
+
+4. Build production assets:
+
+   npm run build
+
+5. Lint:
+
+   npm run lint
+
+Local frontend API behavior:
+
+- frontend/src/api/client.js reads VITE_API_URL.
+- If VITE_API_URL is not set, it falls back to http://127.0.0.1:8000.
+- For Vercel, set this environment variable in the Vercel project settings:
+
+  VITE_API_URL=https://meridian-backend-1m2e.onrender.com
+
+- Vite variables must begin with VITE_.
+- Redeploy Vercel after changing an environment variable because Vite embeds it during the build.
+
+TESTS
+
+From the project root:
+
+  .\.venv\Scripts\python.exe -m pytest -q
+
+The current repository test suite validates the research pipeline with mocked agents. The frontend has build and lint checks but no browser automation test suite currently configured.
+
+
+5. ENVIRONMENT VARIABLES
+============================================================
+
+Required backend variables used by config.py:
+
+MONGO_URI
+  MongoDB connection string.
+
+DATABASE_NAME
+  MongoDB database name. Defaults to meridian if absent.
+
+SECRET_KEY
+  Secret used to sign JWT tokens.
+
+BREVO_API_KEY
+  Brevo API credential.
+
+BREVO_SENDER_EMAIL
+  Verified Brevo sender address.
+
+BREVO_SENDER_NAME
+  Display name for transactional email.
+
+TAVILY_API_KEY
+  Tavily web search credential.
+
+GROQ_API_KEY
+  Groq language model credential.
+
+STRIPE_SECRET_KEY
+  Stripe server-side credential.
+
+STRIPE_PRICE_ID
+  Stripe recurring price ID.
+
+Optional/conditional variables:
+
+STRIPE_WEBHOOK_SECRET
+  Used to verify Stripe webhook signatures.
+
+HF_TOKEN
+  Present in the local environment, but not directly required by config.py.
+
+Security rules:
+
+- Never place API keys in React source code.
+- Never commit .env.
+- Configure backend secrets in Render environment variables.
+- Configure VITE_API_URL in Vercel environment variables.
+- API keys should be rotated if exposed.
+- Brevo authorized-IP restrictions apply to the backend's outgoing IP, not to frontend users. For local development, disabling API-key IP restriction avoids changing home IP problems. In production, use a stable server egress IP if IP allowlisting is enabled.
+
+
+6. BACKEND STARTUP FLOW
+============================================================
+
+1. Uvicorn imports backend.main:app.
+2. Python imports route modules and service dependencies.
+3. backend.config calls load_dotenv and reads environment variables.
+4. backend.database creates an AsyncIOMotorClient and collection handles.
+5. FastAPI creates the application.
+6. CORSMiddleware is added.
+7. Routes are attached using app.router.routes.extend(...).
+8. The lifespan startup function runs.
+9. MongoDB receives a ping command.
+10. create_indexes creates the unique user email index and chat/message/source/document indexes.
+11. The API begins accepting requests.
+12. During shutdown, the lifespan function closes the MongoDB client.
+
+CORS currently allows localhost/127.0.0.1 development origins and the deployed frontend origin. The allow_origin_regex also allows localhost and 127.0.0.1 with arbitrary development ports.
+
+
+7. AUTHENTICATION AND USER LIFECYCLE
+============================================================
+
+7.1 Registration: POST /api/auth/register
+
+Frontend source: Signup.jsx
+Backend function: routes/auth.py -> register
+
+Flow:
+
+1. User submits name, email, and password.
+2. Pydantic UserCreate validates the request.
+3. The backend normalizes the email using strip().lower().
+4. MongoDB is checked for an existing user.
+5. If an existing user is verified, the endpoint returns 409.
+6. If an existing user is unverified, the record is refreshed with the new name and bcrypt password hash.
+7. If the user is new, a MongoDB document is inserted with free plan and zero token usage.
+8. generate_otp creates a cryptographically secure six-digit code.
+9. save_otp writes otp and otp_expires_at to the user document.
+10. send_otp_email sends the verification code with Brevo.
+11. If Brevo fails, the OTP is cleared and the endpoint returns 502.
+12. The frontend stores the email in sessionStorage and navigates to /verify-otp.
+
+Important design detail: the password is never stored in plain text. hash_password uses bcrypt through Passlib.
+
+7.2 Signup verification: POST /api/auth/verify-otp
+
+Frontend source: VerifyOTP.jsx
+Backend function: verify_user_otp
+
+Flow:
+
+1. Frontend reads the email from sessionStorage.
+2. User enters six digits.
+3. Backend normalizes the email and finds the user.
+4. It rejects missing users and already verified users.
+5. verify_otp checks that the saved OTP exists, has an expiry, is not expired, and matches using secrets.compare_digest.
+6. The user document is updated with is_verified=True.
+7. clear_otp removes otp and otp_expires_at.
+8. The frontend removes the stored verification email and navigates to login.
+
+7.3 Login: POST /api/auth/login
+
+Frontend source: Login.jsx
+Backend function: login
+
+Flow:
+
+1. User submits email and password.
+2. Email is normalized.
+3. MongoDB finds the user.
+4. The endpoint rejects missing users with a generic invalid credentials response.
+5. Unverified users cannot log in.
+6. verify_password compares the entered password to the bcrypt hash.
+7. create_access_token creates a JWT containing the MongoDB user ID and email.
+8. The token expires after 60 minutes.
+9. The frontend stores it under localStorage key meridian_token.
+10. ProtectedRoute and apiRequest use this token for authenticated calls.
+
+7.4 JWT protection
+
+backend/auth.py -> get_current_user
+
+1. FastAPI HTTPBearer extracts the Authorization: Bearer token header.
+2. python-jose decodes the token using SECRET_KEY and HS256.
+3. The sub claim is read as the user ID.
+4. Invalid, expired, or missing sub tokens produce HTTP 401.
+5. Protected route dependencies receive the current user ID as a string.
+6. Routes convert the string to MongoDB ObjectId when querying.
+
+7.5 Forgot password: POST /api/auth/forgot-password
+
+Frontend source: ForgotPassword.jsx
+Backend function: forgot_password
+
+Flow:
+
+1. User enters an email.
+2. The frontend calls the endpoint.
+3. The backend normalizes the email.
+4. Missing or unverified accounts receive the same generic message so account existence is not revealed.
+5. Verified accounts receive a new OTP.
+6. The OTP is saved with a ten-minute expiry.
+7. Brevo sends a reset-specific email.
+8. If Brevo fails, the OTP is cleared and HTTP 502 is returned.
+9. The frontend moves to the reset step.
+
+Every new reset request replaces the previous OTP. This is intentional: only the newest code is valid.
+
+7.6 Reset password: POST /api/auth/reset-password
+
+Frontend source: ForgotPassword.jsx
+Backend function: reset_password
+
+Flow:
+
+1. Frontend sends normalized email, six-digit OTP, and new_password.
+2. Pydantic validates minimum OTP length and password length.
+3. Backend normalizes email and trims the OTP.
+4. It finds the user and requires a verified account.
+5. verify_otp validates existence, expiry, and exact code match.
+6. hash_password creates a new bcrypt hash.
+7. MongoDB updates password_hash and updated_at.
+8. clear_otp makes the code single-use.
+9. Frontend clears sessionStorage and redirects to login.
+
+If reset returns 400, the likely causes are wrong email, old OTP, expired OTP, unverified account, or multiple reset requests where a later request replaced the earlier code.
+
+
+8. CHAT AND RESEARCH WORKSPACE FLOW
+============================================================
+
+The authenticated page is frontend/src/pages/Research.jsx.
+
+On initial load it requests:
+
+- GET /api/chats/
+- GET /api/users/me
+- GET /api/users/usage
+
+The page maintains state for chats, messages, sources, user profile, usage, loading flags, pipeline stages, file uploads, account menu, pricing modal, and errors.
+
+New research:
+
+handleNewResearch clears the selected chat, messages, sources, uploaded documents, question, error, and pipeline statuses. It also closes the mobile sidebar.
+
+Selecting an existing chat:
+
+handleSelectChat makes two requests in parallel:
+
+- GET /api/chats/{chat_id}/messages
+- GET /api/chats/{chat_id}/sources
+
+The selected chat becomes active and all pipeline stages are displayed as completed.
+
+Renaming:
+
+startEditingChat stores the selected ID and current title.
+cancelEditingChat exits edit mode.
+handleRenameChat validates a non-empty title and max length, calls PATCH /api/chats/{chat_id}, then updates local state.
+
+Deleting:
+
+handleDeleteChat asks for confirmation, calls DELETE /api/chats/{chat_id}, removes the chat locally, and resets the workspace if the deleted chat was selected.
+
+Chat backend ownership model:
+
+Every chat query includes both the chat _id and authenticated user_id. This prevents one user from loading or modifying another user's chat.
+
+
+9. RESEARCH EXECUTION PIPELINE
+============================================================
+
+9.1 Frontend request
+
+The user writes a question in the textarea and submits it. Research.jsx calls POST /api/research/stream with:
+
+{
+  "question": "...",
+  "chat_id": "optional existing chat id"
+}
+
+The request includes the JWT and uses fetch streaming.
+
+9.2 Streaming route
+
+backend/routes/research.py -> stream_research
+
+1. Pydantic validates question length from 2 to 5000 characters.
+2. The question is trimmed.
+3. An asyncio.Queue is created.
+4. progress_callback schedules stage events into the queue from the worker thread.
+5. run_job starts create_research.
+6. event_generator yields Server-Sent Events in the form:
+
+   data: {"type": "stage", ...}\n\n
+7. Stage events update the UI in real time.
+8. A result event contains the final persisted research response.
+9. An error event ends the stream on failure.
+10. StreamingResponse uses media_type text/event-stream and disables buffering-related behavior.
+
+9.3 Research service orchestration
+
+backend/services/research_service.py -> create_research
+
+1. Validate the authenticated user ID as a MongoDB ObjectId.
+2. Reserve 9,000 tokens using reserve_token_budget.
+3. Reset monthly usage to zero if the stored usage month is outdated.
+4. Atomically increment usage only if reservation remains within the plan limit.
+5. Raise TokenQuotaExceeded if the user has insufficient budget.
+6. Validate the question.
+7. If chat_id exists, validate it and verify chat ownership.
+8. If no chat exists, insert a chat titled with the first 80 characters of the question.
+9. Insert the user message.
+10. Run the synchronous AI pipeline in a ThreadPoolExecutor so the async server event loop is not blocked.
+11. If the pipeline fails, settle the reservation back to zero actual usage and update the chat timestamp.
+12. Extract sources from the search output.
+13. Insert deduplicated source documents in MongoDB.
+14. Insert the assistant report as a message.
+15. Update the chat updated_at value.
+16. Settle reserved tokens against actual measured token usage.
+17. Return chat ID, message IDs, answer, feedback, score, usage, sources, and pipeline stage results.
+
+9.4 Search Agent
+
+ai/agents.py -> build_search_agent
+ai/tools.py -> web_search
+
+The Search Agent uses a smaller Groq model and has access to the Tavily tool. Its prompt requires reliable sources, multiple sources where useful, factual results, and source URLs.
+
+web_search:
+
+1. Trims and validates the query.
+2. Calls TavilyClient.search with advanced search and up to four results.
+3. Extracts title, URL, and content snippet.
+4. Skips results without URLs.
+5. Returns labeled blocks separated by --.
+6. Catches exceptions and returns a readable failure string to the agent.
+
+9.5 Reader Agent
+
+ai/agents.py -> build_reader_agent
+ai/tools.py -> scrape_url
+
+The Reader Agent receives search results and is told to inspect relevant sources. It uses scrape_url:
+
+1. Validates that the URL starts with http:// or https://.
+2. Performs a requests.get with a 15-second timeout and browser-like User-Agent.
+3. Raises on HTTP errors.
+4. Parses HTML with BeautifulSoup.
+5. Removes scripts, styles, navigation, footer, header, aside, forms, and noscript elements.
+6. Extracts clean text.
+7. Limits the returned content to prevent excessive prompt size.
+
+The Reader Agent extracts facts, dates, statistics, context, and relevant findings while preserving source URLs.
+
+9.6 Writer Agent
+
+ai/agents.py -> writer_chain
+
+The Writer uses the stronger Groq model. It receives the topic and combined Search/Reader context, truncated to a safe size. Its prompt requires a structured report with Introduction, Key Findings, Important Details, Conclusion, and Sources. It must use only supplied research and not invent facts or URLs.
+
+9.7 Critic Agent
+
+ai/agents.py -> critic_chain
+
+The Critic uses the smaller model to review the report for factual support, completeness, clarity, structure, source use, unsupported claims, and whether the report answers the question. It must return a format beginning with Score: X/10.
+
+ai/pipeline.py -> extract_score parses the score with a regular expression and clamps it between 0 and 10.
+
+9.8 Pipeline result
+
+run_research_pipeline returns:
+
+- search_results
+- scraped_content
+- combined_context
+- final_report
+- feedback
+- critic_score
+- revision_count, currently zero
+- revision_performed, currently false
+- pipeline_status
+- token_usage
+- pipeline stage statuses
+
+The revision prompt exists in agents.py for compatibility, but the current pipeline does not execute an automatic revision loop.
+
+
+10. TOKEN USAGE AND PLAN LIMITS
+============================================================
+
+backend/services/usage_service.py defines:
+
+- Free: 10,000 tokens per month
+- Premium: 500,000 tokens per month
+
+reserve_token_budget:
+
+1. Loads the user.
+2. Reads the user's plan.
+3. Resolves the plan limit.
+4. Resets usage when the calendar month changes.
+5. Uses a MongoDB conditional update with $expr and $inc.
+6. Reserves 9,000 tokens before starting research.
+7. Fails atomically if the reservation would exceed the limit.
+
+settle_token_budget:
+
+1. Clamps actual usage to a valid range.
+2. Adds actual usage minus the reservation.
+3. This prevents the reservation from permanently overcharging or undercharging the user.
+
+The important interview point is that quota reservation happens before expensive AI work and is performed atomically to reduce race conditions from concurrent requests.
+
+
+11. MONGODB DATA MODEL
+============================================================
+
+users collection:
+
+- _id
+- name
+- email
+- password_hash
+- is_verified
+- otp
+- otp_expires_at
+- plan
+- token_usage
+- token_usage_month
+- stripe_customer_id
+- stripe_subscription_id
+- subscription_status
+- subscription_current_period_end
+- created_at
+- updated_at
+
+chats collection:
+
+- _id
+- user_id
+- title
+- created_at
+- updated_at
+
+messages collection:
+
+- _id
+- chat_id
+- user_id
+- role: user or assistant
+- content
+- created_at
+
+sources collection:
+
+- _id
+- chat_id
+- user_id
+- title
+- url
+- snippet
+- created_at
+
+ documents collection:
+
+- _id
+- user_id
+- chat_id
+- filename
+- size
+- pages
+- chunks
+- created_at
+
+Indexes:
+
+- unique users.email
+- chats by user_id and updated_at descending
+- messages by chat_id and created_at
+- messages by user_id and created_at descending
+- sources by chat_id and created_at
+- sources by user_id and created_at descending
+- documents by user_id/chat_id and created_at
+- documents by user_id and created_at descending
+
+ObjectId conversion is important because API IDs arrive as strings but MongoDB stores ObjectId values.
+
+
+12. PDF AND VECTOR SEARCH FLOW
+============================================================
+
+Frontend:
+
+1. The paperclip button is enabled only after a chat exists.
+2. The user selects a PDF.
+3. The UI restricts the extension to PDF and limits size to 10 MB.
+4. The browser sends multipart/form-data to /api/research/documents?chat_id=...
+
+Backend:
+
+1. upload_document validates filename, extension, and content type.
+2. upload_pdf requires a chat ID.
+3. The uploaded bytes are read.
+4. save_document validates user ID, chat ID, size, and non-empty content.
+5. clean_filename removes unsafe characters and limits name length.
+6. extract_pdf_chunks uses pypdf to read every page.
+7. Text is split into 1,200-character chunks with 200-character overlap.
+8. MongoDB stores document metadata.
+9. add_pdf_documents stores chunks in ChromaDB with metadata for user, chat, document, filename, page, and source type.
+10. If vector insertion fails, the MongoDB document metadata is deleted as compensation.
+11. The API returns file ID, filename, page count, chunk count, size, and timestamp.
+
+vector_service.py uses lazy initialization:
+
+- get_embeddings loads all-mpnet-base-v2 only on first vector operation.
+- get_vector_store creates the Chroma collection only on first vector operation.
+- This avoids loading a large embedding model during FastAPI startup and reduces memory pressure on Render.
+- search_research applies user and optional chat filters to isolate vector results.
+- delete_chat_documents removes all vectors associated with a user/chat pair.
+
+The interview explanation is that MongoDB stores metadata and ChromaDB stores semantically searchable chunks. This is a polyglot persistence decision: document metadata is transactional application data, while embeddings are vector retrieval data.
+
+
+13. CHAT ENDPOINTS
+============================================================
+
+POST /api/chats/
+  Creates a chat for the authenticated user.
+
+GET /api/chats/
+  Lists the user's chats sorted by updated_at descending.
+
+GET /api/chats/{chat_id}
+  Loads one owned chat.
+
+PATCH /api/chats/{chat_id}
+  Validates ownership and updates a non-empty title.
+
+DELETE /api/chats/{chat_id}
+  Deletes owned messages and sources first, then deletes the chat. The current route explicitly deletes MongoDB child documents. Vector cleanup exists in vector_service and should be coordinated when document deletion is expanded.
+
+GET /api/chats/{chat_id}/messages
+  Returns messages only when the user owns the chat.
+
+GET /api/chats/{chat_id}/sources
+  Returns sources only when the user owns the chat.
+
+validate_chat_id converts string IDs to ObjectId and produces a 400 for malformed IDs.
+
+
+14. STRIPE BILLING FLOW
+============================================================
+
+Checkout:
+
+1. Research.jsx calls POST /api/stripe/create-checkout-session.
+2. The route authenticates the user and loads the account.
+3. Premium users are rejected from creating a duplicate subscription.
+4. stripe_service.create_checkout_session creates a subscription-mode Stripe Checkout session.
+5. The user ID is included in client_reference_id and metadata.
+6. Stripe redirects to the supplied success or cancel URL.
+
+Synchronization:
+
+1. After a successful redirect, Research.jsx sends session_id to /api/stripe/sync-checkout-session.
+2. The backend retrieves the session from Stripe.
+3. It checks that the session metadata user ID matches the authenticated user.
+4. It checks payment status.
+5. It updates the user to premium with Stripe identifiers.
+
+Customer portal:
+
+1. The frontend calls /api/stripe/customer-portal.
+2. The backend uses the saved Stripe customer ID.
+3. Stripe returns a hosted billing portal URL.
+4. The browser navigates to that URL.
+
+Webhook:
+
+POST /api/stripe/webhook
+
+1. Reads the raw request body.
+2. Reads stripe-signature.
+3. Uses Stripe's signature verification with STRIPE_WEBHOOK_SECRET.
+4. Handles checkout.session.completed.
+5. Handles customer.subscription.updated.
+6. Handles customer.subscription.deleted.
+7. Updates plan, status, customer ID, subscription ID, and billing period.
+
+Webhooks are important because a redirect alone is not a reliable source of subscription truth. Stripe can later cancel, update, or delete a subscription without the user returning to the site.
+
+
+15. FRONTEND ROUTING AND API CLIENT
+============================================================
+
+App.jsx routes:
+
+/                    Landing page
+/signup              Signup page
+/login               Login page
+/forgot-password     Forgot-password request/reset page
+/verify-otp          Signup OTP page
+/research            Protected research workspace
+
+ProtectedRoute checks localStorage for meridian_token. Without it, the user is redirected to /login.
+
+api/client.js:
+
+1. Reads VITE_API_URL from Vite's build-time environment.
+2. Falls back to http://127.0.0.1:8000 locally.
+3. Reads meridian_token from localStorage.
+4. Adds Content-Type application/json.
+5. Adds Authorization: Bearer token when available.
+6. Sends fetch requests.
+7. Parses JSON.
+8. Converts non-2xx API responses into JavaScript errors using data.detail.
+
+Research.jsx directly uses fetch for two special cases:
+
+- POST /api/research/stream because it reads a streaming response body.
+- Multipart PDF upload because FormData must be sent without forcing JSON Content-Type.
+
+
+16. ERROR HANDLING AND TROUBLESHOOTING
+============================================================
+
+CORS error with localhost:
+
+Check that the backend is running, that only one Uvicorn instance owns port 8000, and that the frontend URL matches the allowed origin. A crashed backend can sometimes appear in the browser as a CORS error because the error response has no normal application headers.
+
+Port 8000 already in use:
+
+Find the process:
+
+  Get-NetTCPConnection -LocalPort 8000 -State Listen
+
+Stop stale backend processes and start one server with:
+
+  .\.venv\Scripts\uvicorn.exe backend.main:app --reload
+
+Brevo 401 unauthorized IP:
+
+Brevo API key IP protection is enforced by Brevo before the request reaches the application. Home/public IPs change. For development, disable API-key IP restriction or authorize the current backend IP. For production, deploy on a stable server egress IP and authorize that IP.
+
+Brevo 502 from the backend:
+
+The backend catches email delivery failures, clears the unusable OTP, and returns a controlled 502. Check BREVO_API_KEY, verified sender email, API key status, and Brevo authorized IP settings.
+
+Reset-password 400:
+
+The account must be verified. The code must be the newest code, must belong to the exact email, must be six digits, and must be within ten minutes. Every new request replaces the previous code.
+
+MongoDB connection:
+
+Check MONGO_URI, network access/IP allowlist in MongoDB Atlas, and that startup reports MongoDB connected.
+
+Render memory pressure:
+
+The embedding model is loaded lazily in vector_service.py. Avoid eager vector model initialization during import/startup.
+
+Frontend still calls localhost after deployment:
+
+Set VITE_API_URL in Vercel and redeploy. Vite embeds environment variables during build; changing the variable without a new deployment does not update the JavaScript bundle.
+
+Stripe not updating premium plan:
+
+Check STRIPE_SECRET_KEY, STRIPE_PRICE_ID, STRIPE_WEBHOOK_SECRET, metadata user_id, webhook endpoint configuration, and Stripe event delivery logs.
+
+
+17. SECURITY DESIGN
+============================================================
+
+Passwords:
+
+bcrypt hashes are stored. Plain passwords are not stored or returned.
+
+JWT:
+
+The signed token contains user identity and expiry. The frontend stores it in localStorage in the current implementation.
+
+Authorization:
+
+Protected routes use get_current_user. Chat, source, message, document, and user queries include the authenticated user ID.
+
+OTP:
+
+OTP values are cryptographically generated, expire after ten minutes, use constant-time comparison, and are cleared after success. A new OTP replaces the old one.
+
+Account enumeration:
+
+Forgot-password returns a generic message for missing or unverified accounts.
+
+Uploads:
+
+PDF extension, content type, size, readable text, and IDs are validated. Filenames are sanitized.
+
+Webhooks:
+
+Stripe webhook signatures are validated before processing.
+
+Secrets:
+
+Secrets belong in environment variables. The frontend must only receive non-secret configuration such as VITE_API_URL.
+
+Potential production improvements:
+
+- Store hashed OTPs rather than plaintext OTPs.
+- Add rate limiting to login, OTP send, and reset endpoints.
+- Store refresh tokens or use an HttpOnly secure cookie strategy instead of localStorage if the threat model requires it.
+- Add CSRF protection if cookie authentication is introduced.
+- Add structured logging and request IDs.
+- Add file scanning and stricter PDF content validation.
+- Add automated browser tests for auth and research flows.
+- Use a durable/vector-hosted storage strategy for ChromaDB in production.
+- Add transactional compensation or job state tracking for long-running research failures.
+
+
+18. INTERVIEW EXPLANATION: WHY THESE TECHNOLOGIES
+============================================================
+
+Why FastAPI?
+
+FastAPI provides typed request validation with Pydantic, async route support, dependency injection for authentication, automatic OpenAPI documentation, and StreamingResponse for live progress.
+
+Why MongoDB?
+
+The application stores flexible user, chat, message, source, document, and subscription records. MongoDB ObjectIds map naturally to API IDs, and Motor supports async access without blocking the event loop.
+
+Why LangChain?
+
+LangChain supplies agent construction, tool calling, prompt composition, model integrations, and output parsing. The application still owns the orchestration order and persistence logic.
+
+Why multiple agents?
+
+A single prompt has to search, read, write, and judge at once. Separating roles makes prompts smaller, responsibilities explicit, and progress visible. The Critic adds a second evaluation step instead of trusting the first draft blindly.
+
+Why a thread pool?
+
+The AI chain calls are synchronous from the pipeline's perspective. create_research uses ThreadPoolExecutor so those calls do not block FastAPI's async event loop.
+
+Why Server-Sent Events?
+
+Research is a long-running one-way server-to-browser operation. SSE is simpler than a bidirectional WebSocket for this use case and allows the UI to display stage status without polling.
+
+Why reserve tokens before research?
+
+AI work is expensive. A reservation prevents multiple simultaneous requests from exceeding the monthly quota. The final actual usage then settles the reservation.
+
+Why MongoDB plus ChromaDB?
+
+MongoDB stores application records and relationships. ChromaDB stores vector representations for semantic retrieval. Each database is used for the data shape it handles best.
+
+Why Brevo?
+
+Brevo provides transactional delivery for signup verification and password recovery without requiring the application to implement SMTP transport itself.
+
+Why Stripe webhooks?
+
+The browser redirect confirms one checkout interaction, but webhooks provide server-to-server subscription lifecycle updates and are more reliable for cancellations and changes.
+
+
+19. COMPLETE USER FLOWS
+============================================================
+
+NEW USER FLOW
+
+Landing -> Signup -> register -> MongoDB unverified user + OTP -> Brevo email -> VerifyOTP -> verify-otp -> is_verified true -> Login -> JWT -> Research.
+
+RETURNING USER FLOW
+
+Login -> login -> bcrypt verification -> JWT -> ProtectedRoute -> Research initial data loading -> chat history and usage.
+
+RESEARCH FLOW
+
+Question -> stream endpoint -> quota reservation -> chat creation or selection -> save user message -> Search -> Reader -> Writer -> Critic -> source extraction -> save sources -> save assistant message -> settle tokens -> result event -> UI renders answer, stages, and sources.
+
+PASSWORD RESET FLOW
+
+Login -> Forgot password -> forgot-password -> save newest OTP -> Brevo reset email -> enter OTP and new password -> reset-password -> verify OTP -> bcrypt hash -> MongoDB password_hash update -> clear OTP -> Login.
+
+PDF FLOW
+
+Existing chat -> select PDF -> multipart upload -> validate -> extract pages -> split chunks -> save metadata -> embed chunks in ChromaDB -> show uploaded document.
+
+PREMIUM FLOW
+
+Research -> Pricing -> Stripe Checkout -> success redirect -> sync-checkout-session -> premium user state -> usage limit changes. Later Stripe webhooks keep the subscription state synchronized.
+
+
+20. INTERVIEW QUESTIONS AND ANSWERS
+============================================================
+
+Q: How does a request authenticate?
+A: The frontend attaches a JWT in the Bearer header. FastAPI's HTTPBearer dependency extracts it, python-jose verifies the signature and expiry, and get_current_user returns the subject user ID.
+
+Q: How do you prevent users from seeing other users' chats?
+A: Every chat, message, source, document, and user lookup includes the authenticated user's ID. Ownership is checked before reads, updates, or deletes.
+
+Q: How does streaming work?
+A: A queue connects a worker-thread callback to an async SSE generator. Pipeline stage events are inserted into the queue and yielded as data lines until a result or error event ends the stream.
+
+Q: Why are there four agents?
+A: Search, reading, writing, and critique have different prompts and objectives. Specialization improves traceability and lets the UI show exactly which stage is active.
+
+Q: How is an OTP made secure?
+A: It uses secrets.randbelow to produce a six-digit code, expires after ten minutes, compares with secrets.compare_digest, and is cleared after successful use. Rate limiting and hashing OTPs are future hardening improvements.
+
+Q: How are token limits enforced safely?
+A: A conditional MongoDB update uses $expr and $inc to reserve a fixed budget only if the total stays within the plan limit. The reservation is later corrected using measured token usage.
+
+Q: What happens when Brevo fails?
+A: The backend catches the exception, clears the OTP, logs the provider error, and returns HTTP 502. This avoids an unhandled 500 that browsers often display as a misleading CORS problem.
+
+Q: How does MongoDB data relate to ChromaDB?
+A: MongoDB holds document metadata and ownership. ChromaDB holds chunk text embeddings and metadata filters for semantic search.
+
+Q: How would you deploy this?
+A: Deploy the backend to Render with environment variables and a health endpoint. Deploy the Vite frontend to Vercel. Set VITE_API_URL in Vercel to the Render URL and configure the backend CORS list for the Vercel origin.
+
+Q: What would you improve next?
+A: Add rate limiting, hashed OTP storage, HttpOnly cookie authentication, automated browser tests, durable vector storage, structured logs, stronger upload scanning, and a background job queue for long research jobs.
+
+
+21. DEPLOYMENT CHECKLIST
+============================================================
+
+Backend on Render:
+
+[ ] Build/install command installs requirements.txt.
+[ ] Start command runs the FastAPI app through Uvicorn.
+[ ] All backend environment variables are configured.
+[ ] MongoDB Atlas allows the Render service network.
+[ ] Brevo sender is verified.
+[ ] Brevo API-key IP restriction is compatible with Render egress IP.
+[ ] /health returns database connected.
+[ ] Stripe webhook URL points to /api/stripe/webhook.
+[ ] Stripe webhook secret is configured.
+
+Frontend on Vercel:
+
+[ ] Root directory is frontend if deploying from the repository root.
+[ ] Build command is npm run build.
+[ ] Output directory is dist.
+[ ] VITE_API_URL is set to https://meridian-backend-1m2e.onrender.com.
+[ ] VITE_API_URL is configured for the intended environment.
+[ ] A new deployment was created after changing environment variables.
+[ ] Backend CORS allows the final Vercel domain.
+
+Final smoke test:
+
+[ ] Landing page opens.
+[ ] Signup email is sent.
+[ ] Signup OTP verifies.
+[ ] Login succeeds.
+[ ] Research stream shows stages.
+[ ] Sources appear.
+[ ] Chat history reloads.
+[ ] Forgot password sends OTP.
+[ ] New password signs in successfully.
+[ ] Premium checkout opens.
+[ ] Health endpoint is online.
+
+
+22. SHORT PROJECT SUMMARY FOR AN INTERVIEW
+============================================================
+
+Meridian is a full-stack multi-agent AI research platform. I built a React/Vite frontend and FastAPI backend connected to MongoDB. The application authenticates users with bcrypt and JWT, verifies email and password recovery with Brevo OTPs, and provides a chat workspace for research. A controlled LangChain pipeline uses Tavily for web search, BeautifulSoup for source reading, Groq models for report writing and critique, and SSE to stream progress to the browser. Research conversations, messages, sources, usage, and subscription metadata are persisted in MongoDB. PDFs are extracted with pypdf and stored as embeddings in ChromaDB for document search. Stripe manages Premium subscriptions and webhooks synchronize billing state. The system is deployed with the frontend on Vercel and the backend on Render, with environment variables controlling service credentials and the production API URL.
