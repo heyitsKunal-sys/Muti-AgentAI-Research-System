@@ -11,7 +11,8 @@ from backend.config import (
 # =========================================================
 
 client = AsyncIOMotorClient(
-    MONGO_URI
+    MONGO_URI,
+    serverSelectionTimeoutMS=5000,
 )
 
 db = client[

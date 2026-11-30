@@ -56,7 +56,14 @@ backend workers when configured; it is not used to cache password hashes or
 weaken password verification.
 
 Set `REDIS_URL` to a Redis connection URL (for example, `redis://localhost:6379/0`)
-to enable the distributed limit. When configured, Redis must be reachable for
-the backend to start and login requests return `503` if Redis becomes
-unavailable. Without `REDIS_URL`, Redis throttling is disabled and the existing
-MongoDB/JWT authentication flow continues to work.
+to enable the distributed limit. The API can start if configured Redis is
+temporarily unavailable, but login requests return `503` until Redis recovers;
+`/health` reports the dependency as disconnected. Without `REDIS_URL`, Redis
+throttling is disabled and the existing MongoDB/JWT authentication flow
+continues to work. MongoDB connection selection is limited to five seconds so
+an unavailable database does not leave login requests waiting for the driver's
+long default timeout.
+
+The frontend uses `http://127.0.0.1:8000` as its development API by default and
+the deployed Meridian Render API in production. Set `VITE_API_URL` in the
+frontend deployment to override that production endpoint, then redeploy.

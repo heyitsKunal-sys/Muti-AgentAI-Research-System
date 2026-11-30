@@ -1,5 +1,10 @@
-export const API_BASE_URL =
-  import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+const DEFAULT_API_BASE_URL = import.meta.env.DEV
+  ? "http://127.0.0.1:8000"
+  : "https://meridian-backend-1m2e.onrender.com";
+
+export const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || DEFAULT_API_BASE_URL
+).replace(/\/+$/, "");
 
 export async function apiRequest(
   endpoint,
@@ -25,11 +30,16 @@ export async function apiRequest(
     }
   );
 
-  const data = await response.json();
+  const contentType = response.headers.get("content-type") || "";
+  let data = {};
+
+  if (contentType.includes("application/json")) {
+    data = await response.json();
+  }
 
   if (!response.ok) {
     throw new Error(
-      data.detail || "Something went wrong."
+      data.detail || `Request failed with status ${response.status}.`
     );
   }
 

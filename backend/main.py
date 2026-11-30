@@ -1,7 +1,10 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi import status as http_status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
 
 from backend.database import (
     client,
@@ -54,31 +57,37 @@ async def lifespan(app: FastAPI):
     print("Starting Meridian API...")
     print("=" * 60)
 
-    redis_connected = await connect_redis()
-    print(
-        "✓ Redis connected."
-        if redis_connected
-        else "ℹ Redis disabled; distributed login rate limiting is off."
-    )
+    try:
+        redis_connected = await connect_redis()
+        print(
+            "Redis connected."
+            if redis_connected
+            else "Redis disabled; distributed login rate limiting is off."
+        )
+    except RedisError:
+        print(
+            "Redis unavailable; login requests will return 503 until "
+            "Redis is reachable."
+        )
 
     try:
 
         await client.admin.command("ping")
 
-        print("✓ MongoDB connected.")
+        print("MongoDB connected.")
 
         await create_indexes()
 
-        print("✓ MongoDB indexes ready.")
+        print("MongoDB indexes ready.")
 
     except Exception as error:
 
         print(
-            "⚠ Database startup error:",
+            "Database startup error:",
             str(error),
         )
 
-    print("✓ Meridian API started.")
+    print("Meridian API started.")
     print("=" * 60 + "\n")
 
     yield
@@ -93,7 +102,7 @@ async def lifespan(app: FastAPI):
 
     client.close()
 
-    print("✓ MongoDB connection closed.")
+    print("MongoDB connection closed.")
 
 
 # =========================================================
@@ -194,5 +203,11 @@ async def health():
 
     if errors:
         response["error"] = "; ".join(errors)
+
+    if not is_healthy:
+        return JSONResponse(
+            content=response,
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
 
     return response
