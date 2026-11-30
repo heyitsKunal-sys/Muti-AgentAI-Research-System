@@ -67,3 +67,5 @@ long default timeout.
 The frontend uses `http://127.0.0.1:8000` as its development API by default and
 the deployed Meridian Render API in production. Set `VITE_API_URL` in the
 frontend deployment to override that production endpoint, then redeploy.
+Vercel serves the Vite app entry point for client-side routes such as `/login`
+and `/research` through the rewrite in `frontend/vercel.json`.
