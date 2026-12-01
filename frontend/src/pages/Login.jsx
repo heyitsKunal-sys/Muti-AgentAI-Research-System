@@ -9,6 +9,8 @@ import { Label } from "@/components/ui/label";
 
 import { apiRequest } from "../api/client";
 
+const LOGIN_REQUEST_TIMEOUT_MS = 75_000;
+const LOGIN_SLOW_REQUEST_NOTICE_MS = 8_000;
 
 const Login = () => {
     const navigate = useNavigate();
@@ -27,12 +29,24 @@ const Login = () => {
 
         setError("");
         setLoading(true);
+        const controller = new AbortController();
+        const slowRequestNoticeId = window.setTimeout(
+            () => setError(
+                "Sign-in is taking longer than usual. The server may be starting up."
+            ),
+            LOGIN_SLOW_REQUEST_NOTICE_MS
+        );
+        const timeoutId = window.setTimeout(
+            () => controller.abort(),
+            LOGIN_REQUEST_TIMEOUT_MS
+        );
 
         try {
             const data = await apiRequest(
                 "/api/auth/login",
                 {
                     method: "POST",
+                    signal: controller.signal,
                     body: JSON.stringify({
                         email,
                         password,
@@ -50,10 +64,22 @@ const Login = () => {
             navigate("/research");
 
         } catch (error) {
-            setError(
-                error.message || "Login failed."
-            );
+            if (error.name === "AbortError") {
+                setError(
+                    "Sign-in timed out. Please try again."
+                );
+            } else if (error instanceof TypeError) {
+                setError(
+                    "Connection to the sign-in service was interrupted. Please try again."
+                );
+            } else {
+                setError(
+                    error.message || "Login failed."
+                );
+            }
         } finally {
+            window.clearTimeout(slowRequestNoticeId);
+            window.clearTimeout(timeoutId);
             setLoading(false);
         }
     };
